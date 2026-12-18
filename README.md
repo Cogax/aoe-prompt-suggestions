@@ -1,12 +1,28 @@
-# Prompt suggestions
+# Prompt suggestions for Agent of Empires
 
-In a structured [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) chat, hover over the preview to read the whole suggestion. Click **Insert** with an empty message box. Edit the draft and send it yourself.
+Turn a suggested follow-up into an editable draft in the [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) dashboard. The plugin works with `codex`, `claude`, `claude-code`, and `bifrost` in structured chats.
 
-The plugin uses a single line at the end of a completed reply from [Codex](https://developers.openai.com/codex/), [Claude Code](https://code.claude.com/docs/en/overview), or the custom agent named `bifrost`. Give each agent this instruction.
+## Install
+
+On the machine running [AoE 1.29 or later in the 1.x series](https://github.com/agent-of-empires/agent-of-empires/releases/tag/v1.29.0), run this command.
+
+```sh
+aoe plugin install gh:Cogax/aoe-prompt-suggestions
+```
+
+Review the [permissions](#permissions-and-limits) when prompted. The worker uses a POSIX shell and [Node.js](https://nodejs.org/). [AoE](https://github.com/agent-of-empires/agent-of-empires/blob/v1.29.0/docs/plugins.md) can download Node.js on macOS and Linux if needed.
+
+## Use a suggestion
+
+In a structured chat, hover over the preview to read the whole suggestion. With the message box empty, click **Insert**. Edit the draft and send it yourself.
+
+The plugin reads the final line of each completed reply. If your agent doesn't already include this line, add the following instruction to `AGENTS.md` for [Codex](https://developers.openai.com/codex/) and Codex-based `bifrost` agents, or to `CLAUDE.md` for [Claude Code](https://code.claude.com/docs/en/overview).
 
 > End each reply with one line in the form `Suggested next prompt: "Run the tests."` Choose a follow-up that fits the conversation. Leave out sensitive details.
 
 The suggestion must fit on one line and contain at most 1,000 UTF-16 code units. The plugin skips suggestions with control or format characters such as zero-width joiners.
+
+## Permissions and limits
 
 Other plugin pages with `session.read` can read the full preview through [shared UI state](https://github.com/agent-of-empires/agent-of-empires/blob/v1.29.0/docs/plugin-api.md#page-bridge) before you click **Insert**.
 
@@ -14,13 +30,8 @@ The plugin makes no model requests and saves no transcripts. It uses the [plugin
 
 Use one dashboard per session. Draft edits are scoped to the session. Another open view of the same chat can also receive the edit. Wait for the draft to appear before typing or switching views. A slow or disconnected dashboard can miss the brief edit. Reloading the plugin can show the last suggestion again.
 
-## Local setup
+## Update or disable
 
-With [Node.js](https://nodejs.org/) and [AoE 1.29](https://github.com/agent-of-empires/agent-of-empires/releases/tag/v1.29.0) installed, run these commands in this folder.
-
-```sh
-node --test
-aoe plugin install "$PWD"
-```
-
-Run `aoe plugin update io.cogax.prompt-suggestions` after editing the source. To turn it off, run `aoe plugin disable io.cogax.prompt-suggestions`.
+- To install the latest release, run `aoe plugin update io.cogax.prompt-suggestions`.
+- To turn off suggestions, run `aoe plugin disable io.cogax.prompt-suggestions`.
+- To remove the plugin, run `aoe plugin uninstall io.cogax.prompt-suggestions`.
