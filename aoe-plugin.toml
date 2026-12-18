@@ -1,9 +1,9 @@
 id = "io.cogax.prompt-suggestions"
 name = "Prompt suggestions"
-version = "0.1.0"
+version = "0.1.1"
 api_version = 32
 aoe_version = ">=1.29.0, <2.0.0"
-description = "Preview the suggested next prompt from a completed Codex, Claude, or Bifrost reply. Click Insert to edit it before sending."
+description = "Preview the suggested next prompt from any completed structured agent reply. Click Insert to edit it before sending."
 capabilities = ["runtime.worker", "session.read", "session.transcript.read", "composer.read", "composer.write"]
 
 [runtime]

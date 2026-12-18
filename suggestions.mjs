@@ -1,20 +1,46 @@
 import { randomUUID } from "node:crypto";
 
-const agents = new Set(["codex", "claude", "claude-code", "bifrost"]);
 const excluded = ["archived", "snoozed", "trashed"];
 
 export function extract(text) {
   if (typeof text !== "string") return;
-  const line = text.trimEnd().split("\n").pop().trim();
-  const match = /^(?:\*\*)?Suggested next prompt(?:\*\*)?:(?:\*\*)?\s+(.+)$/iu.exec(line);
-  if (!match) return;
-  let value = match[1].trim();
-  if (/^["“]/u.test(value)) {
-    if (!/^(?:".+"|“.+”)$/u.test(value)) return;
-    value = value.slice(1, -1).trim();
+  const marker = /Suggested next prompt(?:\*\*)?:(?:\*\*)?/giu;
+  let start;
+  for (const match of text.matchAll(marker)) start = match.index + match[0].length;
+  if (start === undefined) return;
+  const rest = text.slice(start).trimStart();
+  const line = rest.split(/\r?\n/u, 1)[0].trim();
+  // A quoted prompt may wrap. Ignore any footer after its closing quote.
+  const closing = rest.startsWith('"') ? /"(?=[ \t]*(?:\r?\n|$))/u :
+    rest.startsWith("“") ? /”(?=[ \t]*(?:\r?\n|$))/u : null;
+  if (closing) {
+    const body = rest.slice(1);
+    const stop = body.search(closing);
+    if (stop >= 0) return body.slice(0, stop).trim() || undefined;
   }
-  if (!value || value.length > 1000 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return;
-  return value;
+  return line || undefined;
+}
+
+function preview(text) {
+  // The status payload includes the same string twice and must fit in 8 KiB.
+  const chars = Array.from(text);
+  return chars.length > 900 ? chars.slice(0, 900).join("") + "…" : text;
+}
+
+function insertion(method, text, id) {
+  return {
+    method, icon: "corner-down-left", disabled: true, label: "Inserting",
+    draft_operation: { kind: "insert-text", text, id }
+  };
+}
+
+function unavailable(method, text) {
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text.replace(/[\r\n\t]/gu, "")))
+    return "Prompt contains hidden characters. Check the reply.";
+  // The actual operation gets a fresh UUID of the same length on click.
+  const action = insertion(method, text, "0".repeat(36));
+  if (Buffer.byteLength(text) > 16 * 1024 || Buffer.byteLength(JSON.stringify(action)) > 20 * 1024)
+    return "Prompt exceeds the composer limit. Copy it from the reply.";
 }
 
 export function createSuggestions(request, later = setTimeout) {
@@ -34,8 +60,18 @@ export function createSuggestions(request, later = setTimeout) {
     if (!s.button) return;
     s.button = null;
     s.text = undefined;
+    s.inserting = false;
     update(s, "preview");
     update(s, "insert");
+  }
+
+  function show(s) {
+    const method = "suggest.insert." + randomUUID();
+    const reason = unavailable(method, s.text);
+    const tooltip = reason || preview(s.text);
+    s.button = { method, label: "Insert", icon: "corner-down-left", tooltip, disabled: !!reason };
+    update(s, "preview", { text: tooltip, tooltip });
+    update(s, "insert", s.button);
   }
 
   async function refresh(s, click, retries = 2) {
@@ -62,28 +98,28 @@ export function createSuggestions(request, later = setTimeout) {
       return;
     }
     if (click && s.button?.method === click && s.turn === turn.turn_id && s.text === text) {
-      s.used = turn.turn_id;
+      s.inserting = true;
       update(s, "preview");
-      update(s, "insert", {
-        ...s.button, disabled: true, label: "Inserting",
-        draft_operation: { kind: "insert-text", text, id: randomUUID() }
-      });
+      update(s, "insert", insertion(click, text, randomUUID()));
       // AoE polls every 500 ms after a click. Remove the edit before a later remount can replay it.
-      later(() => { if (s.button?.method === click) clear(s); }, 1800);
+      later(() => {
+        if (s.button?.method !== click) return;
+        s.inserting = false;
+        show(s);
+      }, 1800);
       return;
     }
     if (s.button && s.turn === turn.turn_id && s.text === text) return;
     s.turn = turn.turn_id;
     s.text = text;
-    s.button = { method: "suggest.insert." + randomUUID(), label: "Insert", icon: "corner-down-left", tooltip: text };
-    update(s, "preview", { text, tooltip: text });
-    update(s, "insert", s.button);
+    s.inserting = false;
+    show(s);
   }
 
   function track(row) {
     if (!row?.id) return;
     const old = sessions.get(row.id);
-    if (!agents.has(row.tool) || excluded.some(key => row[key])) {
+    if (excluded.some(key => row[key])) {
       if (old) clear(old);
       sessions.delete(row.id);
       return;
@@ -119,7 +155,7 @@ export function createSuggestions(request, later = setTimeout) {
         sessions.delete(sid);
       } else if (params.summary?.id === sid) track(params.summary);
     } else if (method === "session.status.changed") {
-      // A snoozed session can wake without a lifecycle event. Check the agent before reading.
+      // A snoozed session can wake without a lifecycle event. Recheck session visibility before reading.
       if (!s) {
         if (params.to === "Idle") start();
         return;
@@ -129,12 +165,12 @@ export function createSuggestions(request, later = setTimeout) {
         if (params.to === "Running" && s.turn) s.used = s.turn;
         clear(s);
       }
-    } else if (s?.button && method === s.button.method && s.turn !== s.used && ["dashboard", "token"].includes(params.origin)) {
+    } else if (s?.button && !s.button.disabled && !s.inserting && method === s.button.method && s.turn !== s.used && ["dashboard", "token"].includes(params.origin)) {
       if (params.composer?.text !== "") {
-        update(s, "preview", { text: "Clear your draft first", tooltip: s.text });
+        update(s, "preview", { text: "Clear your draft first", tooltip: s.button.tooltip });
         later(() => {
           if (s.button?.method === method && s.turn !== s.used)
-            update(s, "preview", { text: s.text, tooltip: s.text });
+            update(s, "preview", { text: s.button.tooltip, tooltip: s.button.tooltip });
         }, 3500);
         return;
       }

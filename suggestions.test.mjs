@@ -33,27 +33,31 @@ async function setup(...tools) {
   return { turns, entries, entry, calls, timers, click, status, life };
 }
 
-test("extract only a bounded last-line suggestion", () => {
+test("extract the last suggestion, including before a footer and on the next line", () => {
   assert.equal(extract(turn("Review it.").text), "Review it.");
   assert.equal(extract('**Suggested next prompt:** “Run tests.”\n'), "Run tests.");
   assert.equal(extract('**Suggested next prompt**: Try again.'), "Try again.");
-  for (const bad of ["", "regular text", turn("x").text + "\nMore", turn("").text,
-    turn("x".repeat(1001)).text, turn("Hi\u202E!").text, 'Suggested next prompt: "Oops']) {
+  assert.equal(extract(turn("x").text + "\nMore"), "x");
+  assert.equal(extract('1. Suggested next prompt:No space\nFooter'), "No space");
+  assert.equal(extract('Before. Suggested next prompt:\r\n\r\n“first\nsecond”\nFooter'), "first\nsecond");
+  assert.equal(extract('Suggested next prompt: Old\nSuggested next prompt: New'), "New");
+  assert.equal(extract('Suggested next prompt: "Run tests.\nUse "test" and stop."\nFooter'), 'Run tests.\nUse "test" and stop.');
+  for (const bad of ["", "regular text", turn("").text, "Suggested next prompt:  "]) {
     assert.equal(extract(bad), undefined);
   }
 });
 
-test("only the supported sessions get private, independent buttons", async () => {
-  const h = await setup("codex", "claude", "bifrost", "other");
-  assert.equal(h.entries.size, 6);
-  assert.ok(!h.calls.some(c => c.session_id === "other"));
-  for (const id of ["codex", "claude", "bifrost"]) {
+test("all agents get independent buttons, including Main and unknown agents", async () => {
+  const tools = ["main", "codex", "claude", "bifrost", "custom"];
+  const h = await setup(...tools);
+  assert.equal(h.entries.size, 2 * tools.length);
+  for (const id of tools) {
     assert.equal(h.entry(id, "preview").text, "Next " + id);
     assert.equal(h.entry(id).draft_operation, undefined);
     h.click(id);
   }
   await tick();
-  for (const id of ["codex", "claude", "bifrost"]) {
+  for (const id of tools) {
     const op = h.entry(id).draft_operation;
     assert.equal(op.text, "Next " + id);
     assert.equal(op.kind, "insert-text");
@@ -61,13 +65,62 @@ test("only the supported sessions get private, independent buttons", async () =>
     h.click(id);
   }
   await tick();
-  assert.equal(h.calls.filter(c => c.payload?.draft_operation).length, 3);
+  assert.equal(h.calls.filter(c => c.payload?.draft_operation).length, tools.length);
   assert.ok(!h.calls.some(c => /send|prompt|message/.test(c.method)));
+  const old = h.entry("main").method;
   h.timers.forEach(clean => clean());
-  assert.equal(h.entries.size, 0);
-  h.status("codex", "Idle");
+  for (const id of tools) {
+    assert.equal(h.entry(id).label,"Insert");
+    assert.equal(h.entry(id).draft_operation,undefined);
+  }
+  h.click("main", "", old);
+  h.click("main", "existing draft");
   await tick();
-  assert.equal(h.entries.size, 0);
+  assert.equal(h.calls.filter(c => c.payload?.draft_operation).length, tools.length);
+  h.click("main");
+  await tick();
+  assert.equal(h.entry("main").draft_operation.text, "Next main");
+});
+
+test("long suggestions fit the UI and retain their full draft", async () => {
+  const h = await setup("main");
+  const large = "界".repeat(5000);
+  h.turns.set("main",turn(large));
+  h.status("main","Idle");
+  await tick();
+  assert.ok(Buffer.byteLength(JSON.stringify(h.entry("main","preview"))) <= 8192);
+  h.click("main");
+  await tick();
+  assert.ok(Buffer.byteLength(JSON.stringify(h.entry("main"))) <= 20480);
+  assert.equal(h.entry("main").draft_operation.text,large);
+});
+
+test("escaped prompt text can use the full action budget", async () => {
+  const h = await setup("main");
+  const value = "a\\".repeat(6700);
+  h.turns.set("main",turn(value));
+  h.status("main","Idle");
+  await tick();
+  assert.equal(h.entry("main").disabled,false);
+  h.click("main");
+  await tick();
+  const payload = h.entry("main");
+  assert.equal(payload.draft_operation.text,value);
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 20 * 1024);
+});
+
+test("uninsertable prompts explain the limit without emitting an edit", async () => {
+  const h = await setup("main");
+  for (const value of ["x".repeat(16385), "Hi\u202E!", "\\".repeat(12000)]) {
+    h.turns.set("main",turn(value));
+    h.status("main","Idle");
+    await tick();
+    assert.equal(h.entry("main").label,"Insert");
+    assert.equal(h.entry("main").disabled,true);
+    h.click("main");
+    await tick();
+    assert.equal(h.entry("main").draft_operation,undefined);
+  }
 });
 
 test("preserve drafts, reject wrong session, non-dashboard actions and stale clicks", async () => {
@@ -140,7 +193,7 @@ test("a cancelled follow-up does not offer an old answer again", async () => {
   assert.equal(h.entries.size, 0);
 });
 
-test("ignore lifecycle actions supplied through the UI, exclusions, and other tools", async () => {
+test("ignore lifecycle actions supplied through the UI and excluded sessions", async () => {
   const reads = [], timers = [];
   let attempts = 0;
   const plugin = createSuggestions(async (method, params) => {
